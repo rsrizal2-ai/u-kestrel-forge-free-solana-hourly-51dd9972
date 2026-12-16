@@ -13,16 +13,23 @@
 //
 // Rules (all decided on a bar's close, filled at the next open):
 // - Dip entry: 8h return <= -2.8% and (24h return <= -3% or 8h <= -5%),
-//   last bar not still crashing (< -2%), deepest washout first
-//   (score = -(8h + 0.5 * 24h)). Size to 24% of equity per symbol
-//   (inside the 25% weight cap), at most 5 symbols, top-ups allowed
-//   when a held symbol washes out again below target weight.
+//   or a faster 6h crash tier at <= -4% (a washout that forms inside
+//   six bars should not have to wait for the 8h lookback, which also
+//   matters early in a cold-start window with no warm-up history),
+//   last bar not still crashing (< -2%), deepest washout first.
+//   Size to 24% of equity per symbol (inside the 25% weight cap), at
+//   most 4 symbols -- four near-cap seats already commit ~96% of
+//   equity, so a fifth seat only diluted the ranking with the weakest
+//   candidate -- with top-ups allowed when a held symbol washes out
+//   again below target weight.
 // - Trend seat: when SOL is up > +0.8% over 18h and exposure is under
 //   75%, buy the strongest 18h momentum symbols not held, same 24% size,
 //   so a rallying final window is participated in, not watched.
 // - Exits: +3.5% take-profit, -6% hard stop (wide: washout recoveries
-//   are slow and tight stops whipsaw), trailing exit once up +1.5% and
-//   1.2% off the peak close, and a stale exit after 30h below +0.5%.
+//   are slow and tight stops whipsaw), trailing exit armed earlier,
+//   once up +1%, and 1.2% off the peak close (bounce profits in hourly
+//   memecoin bars evaporate fast), and a stale exit after 30h below
+//   +0.5%.
 //   Two-bar cooldown before re-entering a sold symbol.
 // - Guardrail probe: if fewer than 8 orders have been sent by bar 30/48
 //   (a flat window with no washouts), buy the two strongest 8h symbols
@@ -36,12 +43,14 @@ const DIP_LOOK = 8;
 const DIP_PCT = -0.028;
 const DIP24_PCT = -0.03;
 const DIP_DEEP = -0.05;
+const CRASH_LOOK = 6;
+const CRASH_PCT = -0.04;
 const STAB_PCT = -0.02;
 const SIZE = 0.24;
-const MAX_POS = 5;
+const MAX_POS = 4;
 const TP = 0.035;
 const SL = -0.06;
-const TRAIL_ARM = 0.015;
+const TRAIL_ARM = 0.01;
 const TRAIL = 0.012;
 const STALE_BARS = 30;
 const STALE_PNL = 0.005;
@@ -141,12 +150,20 @@ await runBars({
         if (w >= SIZE - 0.02) continue;
       }
       const r8 = ret(s, DIP_LOOK);
+      const r6 = ret(s, CRASH_LOOK);
       const r24 = ret(s, 24);
       const r1 = ret(s, 1);
-      if (r8 === null || r1 === null || r1 < STAB_PCT) continue;
-      if (r8 <= DIP_PCT && (r24 === null || r24 <= DIP24_PCT || r8 <= DIP_DEEP)) {
-        cands.push([-(r8 + 0.5 * (r24 ?? 0)), s]);
+      if (r1 === null || r1 < STAB_PCT) continue;
+      let score: number | null = null;
+      if (r8 !== null && r8 <= DIP_PCT && (r24 === null || r24 <= DIP24_PCT || r8 <= DIP_DEEP)) {
+        score = -(r8 + 0.5 * (r24 ?? 0));
       }
+      if (r6 !== null && r6 <= CRASH_PCT) {
+        // Fast crash tier, scored a little hotter per percent because
+        // the same drop in fewer bars is the sharper washout.
+        score = Math.max(score ?? 0, -r6 * 1.2);
+      }
+      if (score !== null) cands.push([score, s]);
     }
     cands.sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? -1 : 1));
     for (const [, s] of cands) {
